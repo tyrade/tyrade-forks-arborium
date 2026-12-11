@@ -62,9 +62,18 @@ typedef struct {
     uint8_t *data;
 } vec;
 
+// Indents are columns, so they need more than the byte a runback entry
+// takes: in a uint8_t, a section opened at column 256 or beyond was stored
+// as column mod 256 and later lines were compared against the wrong indent.
+typedef struct {
+    uint32_t len;
+    uint32_t cap;
+    uint16_t *data;
+} indent_vec;
+
 typedef struct {
     uint32_t indent_length;
-    vec indents;
+    indent_vec indents;
     vec runback;
 } Scanner;
 
@@ -146,6 +155,31 @@ static void advance_to_line_end(TSLexer *lexer) {
         }
         advance(lexer);
     }
+}
+
+// The number of bytes tree_sitter_elm_external_scanner_serialize writes: the
+// 2-byte runback count and its entries, the indent_length length and bytes,
+// then two bytes per indent above the base 0.
+static size_t serialized_size(const Scanner *scanner) {
+    size_t indent_count = scanner->indents.len > 0 ? scanner->indents.len - 1 : 0;
+    return sizeof(uint16_t) + scanner->runback.len + 1 + sizeof(scanner->indent_length) +
+           indent_count * sizeof(uint16_t);
+}
+
+// Whether the state still serializes with one more section open. A newline
+// clears the runback, then replaces each indent it closes with a (smaller)
+// runback entry and adds at most one more entry, so one byte of headroom
+// keeps that scan's state serializable too, however many sections the
+// newline closes.
+static bool section_fits(const Scanner *scanner) {
+    return serialized_size(scanner) + sizeof(uint16_t) + 1 <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
+// The column to record for a section. Columns past what an indent can hold
+// saturate instead of wrapping to a small one.
+static uint16_t section_column(TSLexer *lexer) {
+    uint32_t column = lexer->get_column(lexer);
+    return column > UINT16_MAX ? UINT16_MAX : (uint16_t)column;
 }
 
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
@@ -244,7 +278,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             found_in = true;
         } else {
             lexer->result_symbol = VIRTUAL_END_SECTION;
-            VEC_POP(scanner->indents);
+            if (scanner->indents.len > 1) {
+                VEC_POP(scanner->indents);
+            }
             return true;
         }
     }
@@ -252,7 +288,13 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     // Open section if the grammar lets us but only push to indent stack if
     // we go further down in the stack
     if (valid_symbols[VIRTUAL_OPEN_SECTION] && !lexer->eof(lexer)) {
-        VEC_PUSH(scanner->indents, lexer->get_column(lexer));
+        // Decline a section the state couldn't serialize (see
+        // section_fits): an indent pushed but not serialized is gone by the
+        // next token, and the dedents after it would close the wrong sections.
+        if (!section_fits(scanner)) {
+            return false;
+        }
+        VEC_PUSH(scanner->indents, section_column(lexer));
         lexer->result_symbol = VIRTUAL_OPEN_SECTION;
         return true;
     }
@@ -290,7 +332,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         // multiple tokens to get back up to the right level
         VEC_CLEAR(scanner->runback);
 
-        while (scanner->indent_length <= VEC_BACK(scanner->indents)) {
+        while (scanner->indents.len > 0 &&
+               scanner->indent_length <= VEC_BACK(scanner->indents)) {
             if (scanner->indent_length == VEC_BACK(scanner->indents)) {
                 if (found_in) {
                     VEC_PUSH(scanner->runback, 1);
@@ -318,6 +361,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
                 break;
             }
             if (scanner->indent_length < VEC_BACK(scanner->indents)) {
+                if (scanner->indents.len == 1) {
+                    break;
+                }
                 VEC_POP(scanner->indents);
                 VEC_PUSH(scanner->runback, 1);
                 found_in = false;
@@ -413,16 +459,18 @@ unsigned tree_sitter_elm_external_scanner_serialize(void *payload,
     Scanner *scanner = (Scanner *)payload;
     size_t size = 0;
 
-    if (3 + scanner->indents.len + scanner->runback.len >=
-        TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+    // Write all of the state or none of it: a truncated indent stack would
+    // restore with its deepest sections silently gone.
+    if (serialized_size(scanner) > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
         return 0;
     }
 
-    size_t runback_count = scanner->runback.len;
-    if (runback_count > UINT8_MAX) {
-        runback_count = UINT8_MAX;
-    }
-    buffer[size++] = (char)runback_count;
+    // The count takes 2 bytes: one newline can close every open section, and
+    // each queues an entry here, so a 1-byte count dropped the END_SECTION
+    // tokens past 255 and left those sections open.
+    uint16_t runback_count = (uint16_t)scanner->runback.len;
+    memcpy(&buffer[size], &runback_count, sizeof(runback_count));
+    size += sizeof(runback_count);
 
     if (runback_count > 0) {
         memcpy(&buffer[size], scanner->runback.data, runback_count);
@@ -436,11 +484,10 @@ unsigned tree_sitter_elm_external_scanner_serialize(void *payload,
     }
     size += indent_length_length;
 
-    int iter = 1;
-    for (; iter != scanner->indents.len &&
-           size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
-         ++iter) {
-        buffer[size++] = (char)scanner->indents.data[iter];
+    if (scanner->indents.len > 1) {
+        size_t indents_size = (scanner->indents.len - 1) * sizeof(uint16_t);
+        memcpy(&buffer[size], &scanner->indents.data[1], indents_size);
+        size += indents_size;
     }
 
     return size;
@@ -465,7 +512,9 @@ void tree_sitter_elm_external_scanner_deserialize(void *payload,
     }
 
     size_t size = 0;
-    size_t runback_count = (unsigned char)buffer[size++];
+    uint16_t runback_count = 0;
+    memcpy(&runback_count, &buffer[size], sizeof(runback_count));
+    size += sizeof(runback_count);
     VEC_GROW(scanner->runback, runback_count)
     if (runback_count > 0) {
         memcpy(scanner->runback.data, &buffer[size], runback_count);
@@ -474,13 +523,18 @@ void tree_sitter_elm_external_scanner_deserialize(void *payload,
     }
 
     size_t indent_length_length = (unsigned char)buffer[size++];
+    if (indent_length_length > sizeof(scanner->indent_length)) {
+        indent_length_length = sizeof(scanner->indent_length);
+    }
     if (indent_length_length > 0) {
         memcpy(&scanner->indent_length, &buffer[size], indent_length_length);
         size += indent_length_length;
     }
 
-    for (; size < length; size++) {
-        VEC_PUSH(scanner->indents, (unsigned char)buffer[size]);
+    for (; size + sizeof(uint16_t) <= length; size += sizeof(uint16_t)) {
+        uint16_t indent;
+        memcpy(&indent, &buffer[size], sizeof(uint16_t));
+        VEC_PUSH(scanner->indents, indent);
     }
     assert(size == length);
 }

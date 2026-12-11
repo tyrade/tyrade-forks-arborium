@@ -71,7 +71,11 @@
   };
 
   // Datatype used to record length of nested proofs & jlists.
-  typedef int16_t nest_address;
+  // (int32, not int16: the PlusCal enclosing-context snapshot is serialized
+  // to the heap without the 1024-byte cap, so a 32768-deep jlist or proof
+  // stack would wrap an int16 depth negative and the restore would then
+  // grow/memcpy by a huge size.)
+  typedef int32_t nest_address;
 
   // Datatype used to record column index of jlists.
   typedef int16_t column_index;
@@ -271,17 +275,28 @@
         id.type = ProofStepIdType_NUMBERED;
         id.level = 0;
         int32_t multiplier = 1;
+        bool saturated = false;
         for (size_t i = 0; i < raw_level->size; i++) {
           const size_t index = raw_level->size - i - 1;
           const int8_t digit_value = *array_get(raw_level, index) - 48;
           if (0 <= digit_value && digit_value <= 9) {
-            id.level += digit_value * multiplier;
-            multiplier *= 10;
+            // Only the low 9 digits fit an int32; saturate past that
+            // instead of overflowing (signed overflow is UB).
+            if (i < 9) {
+              id.level += digit_value * multiplier;
+              multiplier *= 10;
+            } else if (digit_value != 0) {
+              saturated = true;
+            }
           } else {
             id.type = ProofStepIdType_NONE;
             id.level = -1;
+            saturated = false;
             break;
           }
+        }
+        if (saturated) {
+          id.level = 999999999;
         }
       }
 
@@ -414,7 +429,11 @@
     switch (state) {
       case LexState_CONSUME_LEADING_SPACE:
         if (iswspace(lookahead)) SKIP(LexState_CONSUME_LEADING_SPACE);
-        *lexeme_start_col = lexer->get_column(lexer);
+        {
+          // column_index is int16; saturate rather than wrap on long lines.
+          const uint32_t col = lexer->get_column(lexer);
+          *lexeme_start_col = col > INT16_MAX ? INT16_MAX : (column_index)col;
+        }
         lexer->mark_end(lexer);
         if (eof) ADVANCE(LexState_END_OF_FILE);
         if ('/' == lookahead) ADVANCE(LexState_FORWARD_SLASH);
@@ -1839,9 +1858,8 @@
     static bool nested_scanner_state_fits(
       const struct NestedScanner* const this
     ) {
-      // The element-count checks come first so the int16 nest_address casts
-      // in scanner_try_serialize can't wrap; each element is >= 1 byte, so
-      // a count over the buffer size can never fit anyway.
+      // The element-count checks are a cheap early out: each element is
+      // >= 1 byte, so a count over the buffer size can never fit anyway.
       const struct Scanner* const current = &this->current_context;
       if (current->jlists.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE ||
           current->proofs.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE ||

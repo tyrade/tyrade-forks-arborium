@@ -69,17 +69,20 @@ static bool start_with_word( TSLexer *lexer, char *words[], int number_of_words)
         // If the head of the line matches any of specified keywords, return true;
         char c = lexer->lookahead;
         for(int i=0; i<number_of_words; ++i) {
-            if(*(keyword_pointer[i]) == 0 && continue_check[i]) {
+            if(continue_check[i] && *(keyword_pointer[i]) == 0) {
                 return true;
             }
         }
 
-        // matching keywords
+        // matching keywords. A keyword that has stopped matching is never
+        // read or advanced again: shorter keywords would otherwise walk
+        // their pointer past the terminating NUL as the line goes on.
         for(int i=0; i<number_of_words; ++i) {
-            char k = *(keyword_pointer[i]);
-            if(continue_check[i]) {
-                continue_check[i] = c == towupper(k) || c == towlower(k);
+            if(!continue_check[i]) {
+                continue;
             }
+            char k = *(keyword_pointer[i]);
+            continue_check[i] = c == towupper(k) || c == towlower(k);
             (keyword_pointer[i])++;
         }
 
@@ -170,7 +173,8 @@ bool tree_sitter_cobol_external_scanner_scan(void *payload, TSLexer *lexer,
     }
 
     if(valid_symbols[LINE_PREFIX_COMMENT] && lexer->get_column(lexer) <= 5) {
-        while(lexer->get_column(lexer) <= 5) {
+        // advance() is a no-op at EOF, so stop there or this never ends.
+        while(lexer->get_column(lexer) <= 5 && !lexer->eof(lexer)) {
             lexer->advance(lexer, true);
         }
         lexer->result_symbol = LINE_PREFIX_COMMENT;

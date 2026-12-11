@@ -130,6 +130,29 @@ static inline bool is_bracket_end(TSLexer *lexer) {
   }
 }
 
+// Indents are columns, so each is stored in full: in one byte, a block opened
+// at column 256 or beyond restored as column mod 256, and later lines were
+// compared against the wrong indent.
+#define SERIALIZED_INDENT_SIZE sizeof(uint16_t)
+
+// The number of bytes serialize writes: the preprocessor count and entries,
+// then each indent above the base 0.
+static inline size_t serialized_size(const Scanner *scanner) {
+  size_t indent_count = scanner->indents.size > 0 ? scanner->indents.size - 1 : 0;
+  return 1 + (scanner->preprocessor_indents.size + indent_count) * SERIALIZED_INDENT_SIZE;
+}
+
+// Whether the state still serializes with one more indent or preprocessor
+// entry. The preprocessor count is stored in one byte. An entry pushed but not
+// serialized is gone by the next token, and the dedents after it would close
+// the wrong blocks, so the scanner declines to open one that wouldn't fit.
+static inline bool entry_fits(const Scanner *scanner, bool preprocessor) {
+  if (preprocessor && scanner->preprocessor_indents.size >= UINT8_MAX) {
+    return false;
+  }
+  return serialized_size(scanner) + SERIALIZED_INDENT_SIZE <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   if (valid_symbols[ERROR_SENTINEL]) {
     if (scanner->indents.size > 1) {
@@ -289,6 +312,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
           } else {
             if (scanner->indents.size > 0) {
               if (valid_symbols[PREPROC_IF]) {
+                if (!entry_fits(scanner, true)) {
+                  return false;
+                }
                 uint16_t current_indent_length = *array_back(&scanner->indents);
                 array_push(&scanner->preprocessor_indents,
                            current_indent_length);
@@ -390,6 +416,14 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     }
   }
 
+  // The indent stack holds 16-bit columns. Saturate, so this column is pushed
+  // and compared in the same units: wrapping recorded a block opened past
+  // column 65535 as a small column, and the lines after it got the wrong
+  // DEDENTs. (Columns from 65535 on still compare equal.)
+  if (indent_length > UINT16_MAX) {
+    indent_length = UINT16_MAX;
+  }
+
   if (found_end_of_line && valid_symbols[NEWLINE_NO_ALIGNED] &&
       !found_start_of_infix_op && !found_preprocessor_end) {
     lexer->result_symbol = NEWLINE_NO_ALIGNED;
@@ -422,7 +456,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             lexer->mark_end(lexer);
             lexer->result_symbol = THEN;
             return true;
-          } else {
+          } else if (scanner->indents.size > 0) {
             array_pop(&scanner->indents);
             lexer->result_symbol = DEDENT;
             return true;
@@ -445,7 +479,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             lexer->mark_end(lexer);
             lexer->result_symbol = AND;
             return true;
-          } else {
+          } else if (scanner->indents.size > 0) {
             array_pop(&scanner->indents);
             lexer->result_symbol = DEDENT;
             return true;
@@ -470,7 +504,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
               lexer->mark_end(lexer);
               lexer->result_symbol = WITH;
               return true;
-            } else {
+            } else if (scanner->indents.size > 0) {
               array_pop(&scanner->indents);
               lexer->result_symbol = DEDENT;
               return true;
@@ -522,7 +556,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
               lexer->result_symbol = ELSE;
               return true;
             }
-          } else {
+          } else if (scanner->indents.size > 0) {
             array_pop(&scanner->indents);
             lexer->result_symbol = DEDENT;
             return true;
@@ -544,7 +578,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
               lexer->result_symbol = ELIF;
               return true;
             }
-          } else {
+          } else if (scanner->indents.size > 0) {
             array_pop(&scanner->indents);
             lexer->result_symbol = DEDENT;
             return true;
@@ -618,6 +652,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   }
 
   if (valid_symbols[INDENT] && !found_bracket_end && !found_preprocessor_end) {
+    if (!entry_fits(scanner, false)) {
+      return false;
+    }
     array_push(&scanner->indents, indent_length);
     lexer->result_symbol = INDENT;
     return true;
@@ -702,25 +739,28 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 static unsigned serialize(Scanner *scanner, char *buffer) {
   size_t size = 0;
 
+  // Write all of the state or none of it: a truncated stack would restore
+  // with its deepest entries silently gone. entry_fits keeps the scanner from
+  // getting here; this is the backstop.
   size_t preprocessor_count = scanner->preprocessor_indents.size;
-  if (preprocessor_count > UINT8_MAX) {
-    preprocessor_count = UINT8_MAX;
+  if (preprocessor_count > UINT8_MAX ||
+      serialized_size(scanner) > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+    return 0;
   }
 
-  buffer[size++] = (char)scanner->preprocessor_indents.size;
+  buffer[size++] = (char)preprocessor_count;
 
-  for (size_t iter = 0; iter < preprocessor_count &&
-                        size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
-       iter++) {
-    char e = *array_get(&scanner->preprocessor_indents, iter);
-    buffer[size++] = e;
+  if (preprocessor_count > 0) {
+    memcpy(&buffer[size], scanner->preprocessor_indents.contents,
+           preprocessor_count * SERIALIZED_INDENT_SIZE);
+    size += preprocessor_count * SERIALIZED_INDENT_SIZE;
   }
 
-  uint32_t iter = 1;
-  for (; iter < scanner->indents.size &&
-         size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
-       ++iter) {
-    buffer[size++] = (char)*array_get(&scanner->indents, iter);
+  if (scanner->indents.size > 1) {
+    size_t indent_count = scanner->indents.size - 1;
+    memcpy(&buffer[size], &scanner->indents.contents[1],
+           indent_count * SERIALIZED_INDENT_SIZE);
+    size += indent_count * SERIALIZED_INDENT_SIZE;
   }
 
   return size;
@@ -735,12 +775,19 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     size_t size = 0;
     size_t preprocessor_count = (uint8_t)buffer[size++];
 
-    for (; size <= preprocessor_count; size++) {
-      array_push(&scanner->preprocessor_indents, (unsigned char)buffer[size]);
+    for (size_t iter = 0;
+         iter < preprocessor_count && size + SERIALIZED_INDENT_SIZE <= length;
+         iter++, size += SERIALIZED_INDENT_SIZE) {
+      uint16_t indent;
+      memcpy(&indent, &buffer[size], SERIALIZED_INDENT_SIZE);
+      array_push(&scanner->preprocessor_indents, indent);
     }
 
-    for (; size < length; size++) {
-      array_push(&scanner->indents, (unsigned char)buffer[size]);
+    for (; size + SERIALIZED_INDENT_SIZE <= length;
+         size += SERIALIZED_INDENT_SIZE) {
+      uint16_t indent;
+      memcpy(&indent, &buffer[size], SERIALIZED_INDENT_SIZE);
+      array_push(&scanner->indents, indent);
     }
 
     assert(size == length);
