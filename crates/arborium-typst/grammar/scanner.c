@@ -174,7 +174,7 @@ static void vec_u32_push(struct vec_u32* self, uint32_t value) {
 static uint32_t vec_u32_pop(struct vec_u32* self) {
 	assert(self != NULL, "vec_u32_pop");
 	assert(self->len > 0, "vec_u32_pop: empty vec");
-	return self->vec[self->len--];
+	return self->vec[--self->len];
 }
 static size_t vec_u32_serialize(struct vec_u32* self, char* buffer) {
 	assert(self != NULL, "vec_u32_serialize");
@@ -342,11 +342,26 @@ void tree_sitter_typst_external_scanner_destroy(void *payload) {
 	free(self);
 }
 
+// Whether the state fits tree-sitter's fixed
+// TREE_SITTER_SERIALIZATION_BUFFER_SIZE buffer. Indentation and container
+// nesting are unbounded (`#[#[#[...`).
+static bool scanner_state_fits(const struct scanner* self) {
+	size_t needed = 2 * sizeof(size_t)
+		+ (self->indentation.len + self->containers.len) * sizeof(uint32_t)
+		+ 4;
+	return needed <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
 unsigned tree_sitter_typst_external_scanner_serialize(
 	void *payload,
 	char *buffer
 ) {
 	struct scanner* self = payload;
+	// The scan entry point declines any token whose state doesn't fit, so
+	// this is a backstop: never write past the buffer.
+	if (!scanner_state_fits(self)) {
+		return 0;
+	}
 	size_t written = 0;
 	written += vec_u32_serialize(&self->indentation, buffer + written);
 	written += vec_u32_serialize(&self->containers, buffer + written);
@@ -433,7 +448,27 @@ static bool parse_space(struct scanner* self, TSLexer* lexer) {
 	lex_accept(TOKEN_SPACE);
 }
 
+static bool scanner_scan(
+	void *payload,
+	TSLexer *lexer,
+	const bool *valid_symbols
+);
+
 bool tree_sitter_typst_external_scanner_scan(
+	void *payload,
+	TSLexer *lexer,
+	const bool *valid_symbols
+) {
+	// Decline a token whose state wouldn't serialize. Serializing nothing
+	// instead would reset the scanner mid-document: the containers still open
+	// in the parser would be forgotten and never closed. The state is
+	// restored from the last accepted token before every scan, so declining
+	// here leaves nothing behind.
+	return scanner_scan(payload, lexer, valid_symbols)
+		&& scanner_state_fits(payload);
+}
+
+static bool scanner_scan(
 	void *payload,
 	TSLexer *lexer,
 	const bool *valid_symbols

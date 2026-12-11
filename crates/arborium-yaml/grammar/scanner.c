@@ -177,7 +177,18 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     int16_t *typ_itr = scanner->ind_typ_stk.contents + 1;
     int16_t *typ_end = scanner->ind_typ_stk.contents + scanner->ind_typ_stk.size;
     int16_t *len_itr = scanner->ind_len_stk.contents + 1;
-    for (; typ_itr != typ_end && size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++typ_itr, ++len_itr) {
+    // Each entry takes 4 bytes; check room for all of them before writing.
+    //
+    // Indents that don't fit (past ~253 levels) are dropped on purpose. The
+    // scanner is restored from this state before every scan, so it
+    // consistently behaves as if the stack stopped there: deeper collections
+    // still get their start tokens but aren't tracked. The tree is too
+    // shallow past that depth, but what follows is still tokenized, so
+    // highlighting carries on. Declining the token that pushes the indent
+    // was measured to be much worse: nothing else can start that collection,
+    // so the rest of the document lost its highlighting.
+    for (; typ_itr != typ_end && size + 2 * sizeof(int16_t) <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+         ++typ_itr, ++len_itr) {
         *(int16_t *)&buffer[size] = *typ_itr;
         size += sizeof(int16_t);
         *(int16_t *)&buffer[size] = *len_itr;

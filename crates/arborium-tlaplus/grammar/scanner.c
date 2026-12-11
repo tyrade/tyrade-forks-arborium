@@ -1829,6 +1829,35 @@
   };
 
     /**
+     * Whether the nested scanner's state fits tree-sitter's fixed
+     * TREE_SITTER_SERIALIZATION_BUFFER_SIZE buffer. Junction-list and proof
+     * nesting are unbounded.
+     *
+     * @param this The NestedScanner state.
+     * @return Whether nested_scanner_serialize can write the state.
+     */
+    static bool nested_scanner_state_fits(
+      const struct NestedScanner* const this
+    ) {
+      // The element-count checks come first so the int16 nest_address casts
+      // in scanner_try_serialize can't wrap; each element is >= 1 byte, so
+      // a count over the buffer size can never fit anyway.
+      const struct Scanner* const current = &this->current_context;
+      if (current->jlists.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE ||
+          current->proofs.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE ||
+          this->enclosing_contexts.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+        return false;
+      }
+      size_t total = sizeof(nest_address)
+        + (this->enclosing_contexts.size + 1) * sizeof(unsigned)
+        + scanner_serialized_size(current);
+      for (unsigned i = 0; i < this->enclosing_contexts.size; i++) {
+        total += array_get(&this->enclosing_contexts, i)->size;
+      }
+      return total <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+    }
+
+    /**
      * Serialize the nested scanner into a buffer.
      *
      * @param this The NestedScanner state.
@@ -1841,6 +1870,13 @@
     ) {
       unsigned offset = 0;
       unsigned copied = 0;
+
+      // The scan entry point declines any token whose state doesn't fit, so
+      // this is a backstop: give up (empty state) rather than write past the
+      // buffer.
+      if (!nested_scanner_state_fits(this)) {
+        return 0;
+      }
 
       // First write number of enclosing contexts (guaranteed to be >= 1)
       nest_address const context_depth = this->enclosing_contexts.size + 1;
@@ -2035,6 +2071,13 @@
     const bool* const valid_symbols
   ) {
     struct NestedScanner* const scanner = (struct NestedScanner*)(payload);
-    return nested_scan(scanner, lexer, valid_symbols);
+    // Decline a token whose state wouldn't serialize (e.g. a junction list
+    // a few hundred deep). Serializing nothing instead would reset the
+    // scanner mid-module: inside a PlusCal block that forgets the enclosing
+    // context, and PCAL_END could never be emitted. The state is restored from the
+    // last accepted token before every scan, so declining here leaves
+    // nothing behind.
+    return nested_scan(scanner, lexer, valid_symbols)
+      && nested_scanner_state_fits(scanner);
   }
 

@@ -129,7 +129,17 @@ typedef struct {
   TSPString heredoc_delim;
 } LexerState;
 
-static void lexerstate_push_quote(LexerState *state, int32_t opener) {
+// The most quotes `serialize` can store next to its fixed-size fields in
+// tree-sitter's TREE_SITTER_SERIALIZATION_BUFFER_SIZE buffer.
+#define TSP_MAX_QUOTES \
+  ((TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 1 - 3 - sizeof(TSPString)) / sizeof(TSPQuote))
+
+// Returns false, pushing nothing, once the stack is as deep as can be
+// serialized. Quote nesting (`qq{${\ qq{...`) is unbounded, and a quote that
+// was pushed but not serialized would vanish before the next token, leaving
+// the scanner closing the wrong quote. The caller declines its token.
+static bool lexerstate_push_quote(LexerState *state, int32_t opener) {
+  if (state->quotes.size >= TSP_MAX_QUOTES) return false;
   TSPQuote q = tspquote_new();
   // if it's not a paired delim, we get a 0 here
   int32_t closer = close_for_open(opener);
@@ -137,6 +147,7 @@ static void lexerstate_push_quote(LexerState *state, int32_t opener) {
   q.open = closer ? opener : 0;
   q.count = 0;
   array_push(&state->quotes, q);
+  return true;
 }
 
 // consider `qq( hi ${\q(there)} $sner )`; we MUST start our check from the END of the
@@ -312,8 +323,10 @@ unsigned int tree_sitter_perl_external_scanner_serialize(void *payload, char *bu
 
   // Serialize the quotes array
   size_t quote_count = state->quotes.size;
-  if (quote_count > UINT8_MAX) {
-    quote_count = UINT8_MAX;
+  // lexerstate_push_quote keeps the stack within TSP_MAX_QUOTES; clamp anyway
+  // so this can never write past tree-sitter's fixed-size buffer.
+  if (quote_count > TSP_MAX_QUOTES) {
+    quote_count = TSP_MAX_QUOTES;
   }
   buffer[size++] = (char)quote_count;
 
@@ -530,7 +543,7 @@ bool tree_sitter_perl_external_scanner_scan(void *payload, TSLexer *lexer,
           // if ident chars took us until the closing `>` then we're readline FILEHANDLE
           if (c == '>') TOKEN(TOKEN_OPEN_READLINE_BRACKET);
           // otherwise we're a fileglob operator, and we set up our string parse + be excellent
-          lexerstate_push_quote(state, '<');
+          if (!lexerstate_push_quote(state, '<')) return false;
           TOKEN(TOKEN_OPEN_FILEGLOB_BRACKET);
       }
 
@@ -561,7 +574,7 @@ bool tree_sitter_perl_external_scanner_scan(void *payload, TSLexer *lexer,
     MARK_END;
 
     if (c != '/') {
-      lexerstate_push_quote(state, '/');
+      if (!lexerstate_push_quote(state, '/')) return false;
       TOKEN(TOKEN_SEARCH_SLASH);
     }
     /* if we didn't get a search-slash, we fall back to the main parser */
@@ -569,17 +582,17 @@ bool tree_sitter_perl_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   if (valid_symbols[TOKEN_APOSTROPHE] && c == '\'') {
     ADVANCE_C;
-    lexerstate_push_quote(state, '\'');
+    if (!lexerstate_push_quote(state, '\'')) return false;
     TOKEN(TOKEN_APOSTROPHE);
   }
   if (valid_symbols[TOKEN_DOUBLE_QUOTE] && c == '"') {
     ADVANCE_C;
-    lexerstate_push_quote(state, '"');
+    if (!lexerstate_push_quote(state, '"')) return false;
     TOKEN(TOKEN_DOUBLE_QUOTE);
   }
   if (valid_symbols[TOKEN_BACKTICK] && c == '`') {
     ADVANCE_C;
-    lexerstate_push_quote(state, '`');
+    if (!lexerstate_push_quote(state, '`')) return false;
     TOKEN(TOKEN_BACKTICK);
   }
 
@@ -724,7 +737,7 @@ bool tree_sitter_perl_external_scanner_scan(void *payload, TSLexer *lexer,
     }
     MARK_END;
 
-    lexerstate_push_quote(state, delim);
+    if (!lexerstate_push_quote(state, delim)) return false;
     // TODO - fill in this debug print here?
     // DEBUG("Generic QSTRING open='%c' close='%c'\n", state->delim_open,
     // state->delim_close);

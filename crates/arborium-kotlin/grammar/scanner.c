@@ -45,8 +45,13 @@ typedef char Delimiter;
 // We use a stack to keep track of the string delimiters.
 typedef Array(Delimiter) Stack;
 
+// The stack is serialized one byte per delimiter, so it can't grow past the
+// serialization buffer. `scan_string_start` checks this before it calls.
+static inline bool stack_is_full(const Stack *stack) {
+  return stack->size >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
 static inline void stack_push(Stack *stack, char chr, bool triple) {
-  if (stack->size >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) abort();
   array_push(stack, (Delimiter)(triple ? (chr + 1) : chr));
 }
 
@@ -63,6 +68,11 @@ static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
 static bool scan_string_start(TSLexer *lexer, Stack *stack) {
   if (lexer->lookahead != '"') return false;
+  // Decline the token once the stack can no longer be serialized, instead of
+  // aborting: `"${` nesting is input-controlled, and abort() would kill the
+  // whole highlighter. Decline before consuming the quote, so the scanners
+  // tried after this one still start at it.
+  if (stack_is_full(stack)) return false;
   advance(lexer);
   lexer->mark_end(lexer);
   for (unsigned count = 1; count < DELIMITER_LENGTH; ++count) {

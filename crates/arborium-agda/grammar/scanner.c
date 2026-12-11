@@ -137,6 +137,19 @@ typedef struct {
     token_queue tokens;
 } Scanner;
 
+// The most indents `serialize` can store after the 2-byte dedent count.
+// Layout nesting is unbounded, but a stack that can't be serialized makes
+// serialize return 0, which resets the scanner: it forgets every open layout
+// mid-document. So the scanner declines the INDENT that would not fit, and
+// only ever holds a stack it can restore.
+#define MAX_INDENTS \
+    ((TREE_SITTER_SERIALIZATION_BUFFER_SIZE - sizeof(uint16_t)) /                  \
+     sizeof(uint16_t))
+
+static inline bool can_indent(const Scanner *scanner, const bool *valid_symbols) {
+    return valid_symbols[INDENT] && scanner->indents.len < MAX_INDENTS;
+}
+
 static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
 static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
@@ -182,7 +195,7 @@ bool tree_sitter_agda_external_scanner_scan(void *payload, TSLexer *lexer,
                 if (!next_token_is_comment) {
                     if (skipped_newline) {
                         if (indent) {
-                            if (valid_symbols[INDENT]) {
+                            if (can_indent(scanner, valid_symbols)) {
                                 VEC_PUSH(scanner->indents, indent_length);
                                 QUEUE_PUSH(scanner->tokens, INDENT);
                             }
@@ -197,7 +210,7 @@ bool tree_sitter_agda_external_scanner_scan(void *payload, TSLexer *lexer,
                         }
                     } else {
                         if (indent) {
-                            if (valid_symbols[INDENT]) {
+                            if (can_indent(scanner, valid_symbols)) {
                                 VEC_PUSH(scanner->indents, indent_length);
                                 QUEUE_PUSH(scanner->tokens, INDENT);
                             }
@@ -233,14 +246,19 @@ unsigned tree_sitter_agda_external_scanner_serialize(void *payload,
                                                      char *buffer) {
     Scanner *scanner = (Scanner *)payload;
 
-    if (scanner->indents.len * sizeof(uint16_t) + 1 >
-        TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+    // Backstop: the scanner declines the INDENT that would not fit.
+    if (scanner->indents.len > MAX_INDENTS) {
         return 0;
     }
 
     unsigned size = 0;
 
-    buffer[size++] = (char)scanner->queued_dedent_count;
+    // One newline can close every open layout, so the count needs two bytes
+    // (it is at most MAX_INDENTS): in one, 300 queued dedents restored as 44
+    // and the other layouts were never closed.
+    uint16_t queued_dedent_count = (uint16_t)scanner->queued_dedent_count;
+    memcpy(&buffer[size], &queued_dedent_count, sizeof(uint16_t));
+    size += sizeof(uint16_t);
 
     memcpy(&buffer[size], scanner->indents.data,
            scanner->indents.len * sizeof(uint16_t));
@@ -258,15 +276,23 @@ void tree_sitter_agda_external_scanner_deserialize(void *payload,
     VEC_CLEAR(scanner->indents);
 
     if (length == 0) {
-        if (buffer == NULL) {
-            VEC_PUSH(scanner->indents, 0);
-        }
+        // Always restore the base indent: serialize returns 0 for a stack
+        // too deep to fit, and the parser then passes a non-NULL buffer with
+        // length 0. Without the base, VEC_BACK reads before the vector.
+        VEC_PUSH(scanner->indents, 0);
         return;
     }
 
-    scanner->queued_dedent_count = (uint8_t)buffer[0];
+    if (length < sizeof(uint16_t)) {
+        VEC_PUSH(scanner->indents, 0);
+        return;
+    }
 
-    unsigned size = 1;
+    uint16_t queued_dedent_count;
+    memcpy(&queued_dedent_count, buffer, sizeof(uint16_t));
+    scanner->queued_dedent_count = queued_dedent_count;
+
+    unsigned size = sizeof(uint16_t);
 
     if (length > size) {
         VEC_GROW(scanner->indents,

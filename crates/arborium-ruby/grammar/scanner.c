@@ -87,10 +87,16 @@ static inline void reset(Scanner *scanner) {
     array_delete(&scanner->open_heredocs);
 }
 
+// Bytes `serialize` writes per literal: type, both delimiters and the
+// interpolation flag in one byte each, and the nesting depth in four. The
+// depth counts nested open delimiters, which the input controls (`%(((...`),
+// so one byte would restore 256 as 0 and end the literal early.
+#define LITERAL_SERIALIZED_SIZE (4 + sizeof(int32_t))
+
 static inline unsigned serialize(Scanner *scanner, char *buffer) {
     unsigned size = 0;
 
-    if (scanner->literal_stack.size * 5 + 2 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+    if (scanner->literal_stack.size * LITERAL_SERIALIZED_SIZE + 2 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
         return 0;
     }
 
@@ -100,14 +106,18 @@ static inline unsigned serialize(Scanner *scanner, char *buffer) {
         buffer[size++] = literal->type;
         buffer[size++] = (char)literal->open_delimiter;
         buffer[size++] = (char)literal->close_delimiter;
-        buffer[size++] = (char)literal->nesting_depth;
+        memcpy(&buffer[size], &literal->nesting_depth, sizeof(int32_t));
+        size += sizeof(int32_t);
         buffer[size++] = (char)literal->allows_interpolation;
     }
 
     buffer[size++] = (char)scanner->open_heredocs.size;
     for (uint32_t i = 0; i < scanner->open_heredocs.size; i++) {
         Heredoc *heredoc = array_get(&scanner->open_heredocs, i);
-        if (size + 2 + heredoc->word.size >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+        // 4 header bytes + the word must fit, and the word length is stored
+        // in one byte, so a longer word can't round-trip through deserialize.
+        if (heredoc->word.size > UINT8_MAX ||
+            size + 4 + heredoc->word.size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
             return 0;
         }
         buffer[size++] = (char)heredoc->end_word_indentation_allowed;
@@ -119,6 +129,35 @@ static inline unsigned serialize(Scanner *scanner, char *buffer) {
     }
 
     return size;
+}
+
+// The number of bytes `serialize` writes for the current state.
+static inline size_t serialized_size(const Scanner *scanner) {
+    size_t size = 1 + (size_t)scanner->literal_stack.size * LITERAL_SERIALIZED_SIZE + 1;
+    for (uint32_t i = 0; i < scanner->open_heredocs.size; i++) {
+        size += 4 + scanner->open_heredocs.contents[i].word.size;
+    }
+    return size;
+}
+
+// Anything that makes `serialize` return 0 drops every open literal and
+// heredoc, so the scanner declines to open a literal or heredoc that wouldn't
+// fit instead. Both checks are needed: literals opened after a heredoc (e.g.
+// nested interpolated strings in the same call) grow the state too.
+
+// Whether the state would still serialize with a heredoc for `word` added.
+// The word's length is stored in one byte, so a longer word can't round-trip.
+static inline bool heredoc_fits(const Scanner *scanner, const String *word) {
+    if (word->size > UINT8_MAX || scanner->open_heredocs.size >= UINT8_MAX) {
+        return false;
+    }
+    return serialized_size(scanner) + 4 + word->size <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
+// Whether the state would still serialize with one more literal. That also
+// keeps the literal count within the one byte it is stored in.
+static inline bool literal_fits(const Scanner *scanner) {
+    return serialized_size(scanner) + LITERAL_SERIALIZED_SIZE <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
 }
 
 static inline void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
@@ -136,7 +175,8 @@ static inline void deserialize(Scanner *scanner, const char *buffer, unsigned le
         literal.type = (TokenType)(buffer[size++]);
         literal.open_delimiter = (unsigned char)buffer[size++];
         literal.close_delimiter = (unsigned char)buffer[size++];
-        literal.nesting_depth = (unsigned char)buffer[size++];
+        memcpy(&literal.nesting_depth, &buffer[size], sizeof(int32_t));
+        size += sizeof(int32_t);
         literal.allows_interpolation = buffer[size++];
         array_push(&scanner->literal_stack, literal);
     }
@@ -966,6 +1006,9 @@ static inline bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symb
 
                 switch (lexer->lookahead) {
                     case '"':
+                        if (!literal_fits(scanner)) {
+                            return false;
+                        }
                         advance(lexer);
                         literal.open_delimiter = '"';
                         literal.close_delimiter = '"';
@@ -975,6 +1018,9 @@ static inline bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symb
                         return true;
 
                     case '\'':
+                        if (!literal_fits(scanner)) {
+                            return false;
+                        }
                         advance(lexer);
                         literal.open_delimiter = '\'';
                         literal.close_delimiter = '\'';
@@ -1056,7 +1102,7 @@ static inline bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symb
             }
 
             scan_heredoc_word(lexer, &heredoc);
-            if (heredoc.word.size == 0) {
+            if (heredoc.word.size == 0 || !heredoc_fits(scanner, &heredoc.word)) {
                 array_delete(&heredoc.word);
                 return false;
             }
@@ -1065,6 +1111,9 @@ static inline bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symb
             return true;
         }
 
+        if (!literal_fits(scanner)) {
+            return false;
+        }
         if (scan_open_delimiter(scanner, lexer, &literal, valid_symbols)) {
             array_push(&scanner->literal_stack, literal);
             lexer->result_symbol = literal.type;

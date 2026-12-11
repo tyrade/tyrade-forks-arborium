@@ -380,7 +380,18 @@ unsigned tree_sitter_python_external_scanner_serialize(void *payload, char *buff
     size += delimiter_count;
 
     uint32_t iter = 1;
-    for (; iter < scanner->indents.size && size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++iter) {
+    // Each indent takes 2 bytes; check room for both before writing so an odd
+    // delimiter count can't push the second byte past the buffer.
+    //
+    // Indents that don't fit (past ~510 nested blocks) are dropped on purpose.
+    // The scanner is restored from this state before every scan, so it
+    // consistently behaves as if the stack stopped there: deeper blocks still
+    // get their INDENT but aren't tracked, and dedenting out of them yields
+    // fewer DEDENTs. The tree is too shallow past that depth, but the tokens
+    // are the same, so highlighting is unaffected. Declining the INDENT that
+    // doesn't fit was measured to be worse: its block becomes a syntax error,
+    // and error recovery mis-highlights the statements around it.
+    for (; iter < scanner->indents.size && size + 2 <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++iter) {
         uint16_t indent_value = *array_get(&scanner->indents, iter);
         buffer[size++] = (char)(indent_value & 0xFF);
         buffer[size++] = (char)((indent_value >> 8) & 0xFF);

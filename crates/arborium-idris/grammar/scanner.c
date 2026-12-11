@@ -1530,6 +1530,16 @@ void *tree_sitter_idris_external_scanner_create() {
 }
 
 /**
+ * Whether `serialize` can write the whole state: each stack's count is stored in one byte, and every element is a
+ * uint32_t in tree-sitter's fixed-size buffer.
+ */
+static bool state_fits(const Payload *payload) {
+  if (payload->indents.size > UINT8_MAX || payload->raw_string_sharp_counts.size > UINT8_MAX) return false;
+  size_t elements = (size_t)payload->indents.size + payload->raw_string_sharp_counts.size;
+  return 2 + elements * sizeof(uint32_t) <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE;
+}
+
+/**
  * Main logic entry point.
  */
 bool tree_sitter_idris_external_scanner_scan(Payload *payload, TSLexer *lexer, const bool *syms) {
@@ -1542,7 +1552,10 @@ bool tree_sitter_idris_external_scanner_scan(Payload *payload, TSLexer *lexer, c
   debug_state(&state);
   if (state.needs_free) free(state.marked_by);
 #endif
-  return eval(scan_all, &state);
+  // Decline a token whose state wouldn't serialize (layouts ~255 deep). `serialize` returns 0 for such a state, which
+  // would reset the scanner mid-document and forget every open layout. The state is restored from the last accepted
+  // token before every scan, so declining here leaves nothing behind.
+  return eval(scan_all, &state) && state_fits(payload);
 }
 
 /**
@@ -1553,18 +1566,20 @@ bool tree_sitter_idris_external_scanner_scan(Payload *payload, TSLexer *lexer, c
 unsigned tree_sitter_idris_external_scanner_serialize(Payload *payload, char *buffer) {
   unsigned size = 0;
   {
+    // The count is stored in one byte, and every element is a uint32_t.
     unsigned len = payload->indents.size;
-    if (size + 1 + len > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
-    buffer[size++] = len;
-    memcpy(&buffer[size], payload->indents.contents, len);
-    size += len;
+    if (len > UINT8_MAX || size + 1 + len * sizeof(uint32_t) > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
+    buffer[size++] = (char)len;
+    if (len > 0) memcpy(&buffer[size], payload->indents.contents, len * sizeof(uint32_t));
+    size += len * sizeof(uint32_t);
   }
   {
+    // The count is stored in one byte, and every element is a uint32_t.
     unsigned len = payload->raw_string_sharp_counts.size;
-    if (size + 1 + len > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
-    buffer[size++] = len;
-    memcpy(&buffer[size], payload->raw_string_sharp_counts.contents, len);
-    size += len;
+    if (len > UINT8_MAX || size + 1 + len * sizeof(uint32_t) > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
+    buffer[size++] = (char)len;
+    if (len > 0) memcpy(&buffer[size], payload->raw_string_sharp_counts.contents, len * sizeof(uint32_t));
+    size += len * sizeof(uint32_t);
   }
   return size;
 }
@@ -1575,26 +1590,33 @@ unsigned tree_sitter_idris_external_scanner_serialize(Payload *payload, char *bu
  * (e.g. when doing incremental parsing).
  */
 void tree_sitter_idris_external_scanner_deserialize(Payload *payload, char *buffer, unsigned length) {
+  // An empty state means empty stacks: serialize returns 0 for stacks too
+  // deep to fit, and keeping the previous scan's stacks instead would carry
+  // one parse branch's layouts into another.
+  payload->indents.size = 0;
+  payload->raw_string_sharp_counts.size = 0;
   if(length == 0) return;
 
   unsigned size = 0;
   {
-    unsigned len = buffer[size++];
+    // Unsigned: `char` is signed on most targets, so a count of 128+ would
+    // otherwise sign-extend into a ~4 GB reserve + memcpy.
+    unsigned len = (uint8_t)buffer[size++];
     if (len > 0) {
       array_reserve(&payload->indents, len);
-      memcpy(payload->indents.contents, &buffer[size], len);
-      payload->indents.size = len;
+      memcpy(payload->indents.contents, &buffer[size], len * sizeof(uint32_t));
     }
-    size += len;
+    payload->indents.size = len;
+    size += len * sizeof(uint32_t);
   }
   {
-    unsigned len = buffer[size++];
+    unsigned len = (uint8_t)buffer[size++];
     if (len > 0) {
       array_reserve(&payload->raw_string_sharp_counts, len);
-      memcpy(payload->raw_string_sharp_counts.contents, &buffer[size], len);
-     payload->raw_string_sharp_counts.size = len;
+      memcpy(payload->raw_string_sharp_counts.contents, &buffer[size], len * sizeof(uint32_t));
     }
-    size += len;
+    payload->raw_string_sharp_counts.size = len;
+    size += len * sizeof(uint32_t);
   }
   assert(size == length);
 }
