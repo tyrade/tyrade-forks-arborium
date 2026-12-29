@@ -1,0 +1,22 @@
+[package]
+name = "tyrade-forks-arborium-prolog"
+version.workspace = true
+repository.workspace = true
+description = "Tree-sitter grammar for prolog (a patched arborium-prolog, for tyrade)"
+license = "MIT"
+authors = ["DataGrout AI"]
+edition = "2024"
+rust-version = "1.85"
+exclude = ["grammar/src/*.json"]
+
+# Its own tests need crates that are not here.
+[lib]
+name = "arborium_prolog"
+test = false
+doctest = false
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"
