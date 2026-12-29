@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tests"]
+
+[workspace.package]
+version = "0.1.0"
+repository = "https://github.com/tyrade/tyrade-forks-arborium"
+
+# The crates here, under the names their sources use.
+[workspace.dependencies]
+arborium-agda = { package = "tyrade-forks-arborium-agda", path = "crates/arborium-agda", version = "0.1.0" }
+arborium-cobol = { package = "tyrade-forks-arborium-cobol", path = "crates/arborium-cobol", version = "0.1.0" }
+arborium-elm = { package = "tyrade-forks-arborium-elm", path = "crates/arborium-elm", version = "0.1.0" }
+arborium-fsharp = { package = "tyrade-forks-arborium-fsharp", path = "crates/arborium-fsharp", version = "0.1.0" }
+arborium-highlight = { package = "tyrade-forks-arborium-highlight", path = "crates/arborium-highlight", version = "0.1.0" }
+arborium-idris = { package = "tyrade-forks-arborium-idris", path = "crates/arborium-idris", version = "0.1.0" }
+arborium-kotlin = { package = "tyrade-forks-arborium-kotlin", path = "crates/arborium-kotlin", version = "0.1.0" }
+arborium-markdown = { package = "tyrade-forks-arborium-markdown", path = "crates/arborium-markdown", version = "0.1.0" }
+arborium-perl = { package = "tyrade-forks-arborium-perl", path = "crates/arborium-perl", version = "0.1.0" }
+arborium-php = { package = "tyrade-forks-arborium-php", path = "crates/arborium-php", version = "0.1.0" }
+arborium-prolog = { package = "tyrade-forks-arborium-prolog", path = "crates/arborium-prolog", version = "0.1.0" }
+arborium-python = { package = "tyrade-forks-arborium-python", path = "crates/arborium-python", version = "0.1.0" }
+arborium-ruby = { package = "tyrade-forks-arborium-ruby", path = "crates/arborium-ruby", version = "0.1.0" }
+arborium-swift = { package = "tyrade-forks-arborium-swift", path = "crates/arborium-swift", version = "0.1.0" }
+arborium-theme = { package = "tyrade-forks-arborium-theme", path = "crates/arborium-theme", version = "0.1.0" }
+arborium-tlaplus = { package = "tyrade-forks-arborium-tlaplus", path = "crates/arborium-tlaplus", version = "0.1.0" }
+arborium-tree-sitter = { package = "tyrade-forks-arborium-tree-sitter", path = "crates/arborium-tree-sitter", version = "0.1.0" }
+arborium-typst = { package = "tyrade-forks-arborium-typst", path = "crates/arborium-typst", version = "0.1.0" }
+arborium-yaml = { package = "tyrade-forks-arborium-yaml", path = "crates/arborium-yaml", version = "0.1.0" }

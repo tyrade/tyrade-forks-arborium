@@ -1,0 +1,23 @@
+[package]
+name = "tyrade-forks-arborium-swift"
+version.workspace = true
+repository.workspace = true
+description = "Tree-sitter grammar for swift (a patched arborium-swift, for tyrade)"
+license = "MIT"
+authors = ["Amos Wenger <amos@bearcove.eu>"]
+categories = ["parsing", "text-processing"]
+edition = "2024"
+rust-version = "1.85"
+exclude = ["grammar/src/*.json"]
+
+# Its own tests need crates that are not here.
+[lib]
+name = "arborium_swift"
+test = false
+doctest = false
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"

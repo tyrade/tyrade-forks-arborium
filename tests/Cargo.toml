@@ -1,0 +1,16 @@
+[package]
+name = "tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+arborium = { package = "tyrade-forks-arborium", path = "../crates/arborium", features = [
+    "lang-agda", "lang-cobol", "lang-elm", "lang-fsharp", "lang-idris", "lang-kotlin", "lang-markdown",
+    "lang-perl", "lang-php", "lang-prolog", "lang-python", "lang-ruby", "lang-swift", "lang-tlaplus",
+    "lang-typst", "lang-yaml",
+] }
+
+[[bin]]
+name = "highlight"
+path = "src/highlight.rs"

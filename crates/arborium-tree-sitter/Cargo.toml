@@ -1,0 +1,36 @@
+[package]
+name = "tyrade-forks-arborium-tree-sitter"
+version.workspace = true
+repository.workspace = true
+description = "Rust bindings to the Tree-sitter parsing library (vendored for arborium WASM support) (patched for tyrade)"
+license = "MIT"
+authors = ["Max Brunsfeld <maxbrunsfeld@gmail.com>", "Amaan Qureshi <amaanq12@gmail.com>"]
+categories = ["api-bindings", "external-ffi-bindings", "parsing", "text-editors"]
+edition = "2021"
+rust-version = "1.76"
+links = "tree-sitter"
+build = "binding_rust/build.rs"
+include = ["binding_rust/**", "include/**", "src/**", "LICENSE*", "README.md"]
+
+# Its own tests need crates that are not here.
+[lib]
+name = "arborium_tree_sitter"
+path = "binding_rust/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["std"]
+std = ["regex/std", "regex/perf", "regex-syntax/unicode"]
+
+[dependencies]
+regex = { version = "1.11.1", features = ["unicode"], default-features = false }
+regex-syntax = { version = "0.8.5", default-features = false }
+streaming-iterator = "0.1.9"
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+arborium-sysroot = "2.18.2"

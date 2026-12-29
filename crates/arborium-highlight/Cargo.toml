@@ -1,0 +1,30 @@
+[package]
+name = "tyrade-forks-arborium-highlight"
+version.workspace = true
+repository.workspace = true
+description = "Unified syntax highlighting for arborium - works with both static Rust grammars and WASM plugins (patched for tyrade)"
+license = "MIT OR Apache-2.0"
+authors = ["Amos Wenger <amos@bearcove.eu>"]
+categories = ["text-processing"]
+edition = "2024"
+rust-version = "1.85"
+
+# Its own tests need crates that are not here.
+[lib]
+name = "arborium_highlight"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = []
+terminal-size = ["dep:terminal_size"]
+tree-sitter = ["dep:arborium-tree-sitter", "dep:streaming-iterator"]
+unicode-width = ["dep:unicode-width"]
+
+[dependencies]
+arborium-theme.workspace = true
+arborium-tree-sitter = { workspace = true, optional = true }
+streaming-iterator = { version = "0.1", optional = true }
+terminal_size = { version = "0.4", optional = true }
+unicode-width = { version = "0.1", optional = true }
