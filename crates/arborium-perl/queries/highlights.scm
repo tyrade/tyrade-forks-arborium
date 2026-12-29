@@ -134,12 +134,13 @@
    array: (_) @variable.array
    hash: (_) @variable.hash
   ])
-(postfix_deref ["@" "$#" ] @variable.array "*" @variable.array)
-(postfix_deref "%" @variable.hash "*" @variable.hash)
-(slices
-  hashref:_ [ "@" "%" ] @variable.hash )
-(slices
-  arrayref:_  [ "@" "%" ] @variable.array )
+(array_deref_expression "@" @variable.array "*" @variable.array)
+(arraylen_deref_expression "$#" @variable.array "*" @variable.array)
+(hash_deref_expression "%" @variable.hash "*" @variable.hash)
+(slice_expression hashref:_ "@" @variable.hash)
+(slice_expression arrayref:_ "@" @variable.array)
+(keyval_expression hashref:_ "%" @variable.hash)
+(keyval_expression arrayref:_ "%" @variable.array)
 
 
 
