@@ -1,0 +1,3 @@
+# Byte for byte what the published crates have, and our changes to it.
+crates/*/** -text
+crates/*/grammar/src/** linguist-generated
