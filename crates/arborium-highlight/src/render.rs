@@ -44,6 +44,7 @@ pub fn spans_to_themed(spans: Vec<Span>) -> Vec<ThemedSpan> {
 
     // Sort spans by (start, -end) so longer spans come first at same start
     let mut spans = spans;
+    spans.retain(has_text);
     spans.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
 
     // Deduplicate ranges - prefer spans with higher pattern_index (later in highlights.scm wins)
@@ -140,6 +141,12 @@ struct NormalizedSpan {
     tag: &'static str,
 }
 
+/// An empty span colors nothing, but its end would sort before its own start and never close it,
+/// so that it colored all the text after it.
+fn has_text(span: &Span) -> bool {
+    span.start < span.end
+}
+
 /// Normalize spans: map captures to theme slots and merge adjacent spans with same tag.
 fn normalize_and_coalesce(spans: Vec<Span>) -> Vec<NormalizedSpan> {
     if spans.is_empty() {
@@ -189,6 +196,7 @@ fn normalize_and_coalesce(spans: Vec<Span>) -> Vec<NormalizedSpan> {
 fn prepared_normalized_spans(spans: Vec<Span>) -> Vec<NormalizedSpan> {
     // Sort by (start, -end) so longer spans come first at the same start.
     let mut spans = spans;
+    spans.retain(has_text);
     spans.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
 
     // Deduplicate exact (start, end) ranges: prefer styled over unstyled, then
@@ -704,6 +712,7 @@ pub fn spans_to_ansi_with_options(
 
     // Sort spans by (start, -end) so longer spans come first at same start
     let mut spans = spans;
+    spans.retain(has_text);
     spans.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
 
     // Deduplicate ranges - prefer spans with higher pattern_index (later in highlights.scm wins)
